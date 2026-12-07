@@ -1,0 +1,55 @@
+name: Five-minute secure file transfer demo
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare Linux environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libssl-dev libsodium-dev openssl iproute2 ethtool kmod python3 unzip
+          unzip -q demo_bundle.zip
+          chmod +x sft/scripts/*.sh sft/tests/*.sh
+          cd sft
+          make
+
+      - name: Verify isolated network emulation is available
+        working-directory: sft
+        run: |
+          sudo modprobe sch_netem || true
+          sudo ip netns add sft_preflight
+          trap 'sudo ip netns del sft_preflight' EXIT
+          if ! sudo ip netns exec sft_preflight tc qdisc add dev lo root netem delay 1ms; then
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe sch_netem
+            sudo ip netns exec sft_preflight tc qdisc add dev lo root netem delay 1ms
+          fi
+          echo 'Network namespaces and netem available.'
+
+      - name: Run all eight live demo stages
+        working-directory: sft
+        run: |
+          # Supply the eight Enter presses required by the original demo.
+          # Run only inside the project's isolated namespaces; do not expose ports.
+          printf '\n\n\n\n\n\n\n\n' | sudo -n timeout --kill-after=10s 300s bash ./scripts/demo.sh
+
+      - name: Stop isolated network and transfers
+        if: always()
+        working-directory: sft
+        run: sudo bash ./scripts/testbed.sh stop
+
+      - name: Publish existing measured comparison
+        if: success()
+        working-directory: sft
+        run: |
+          echo '## Previously recorded experimental results' >> "$GITHUB_STEP_SUMMARY"
+          cat results/20261204-145417/summary.md >> "$GITHUB_STEP_SUMMARY"
